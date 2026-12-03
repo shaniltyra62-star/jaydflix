@@ -1,0 +1,12 @@
+{
+  "projectId": "jaydflix",
+  "appId": "1:749043045857:web:0bb548effae164a706aea0",
+  "apiKey": "AIzaSyAH5ivuoPh69fnOTqjhhdDUCLdZvRe5hz4",
+  "authDomain": "jaydflix.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "jaydflix.firebasestorage.app",
+  "messagingSenderId": "749043045857",
+  "measurementId": "G-0LXXBMXQ3Z",
+  "oAuthClientId": "",
+  "recaptchaSiteKey": ""
+}

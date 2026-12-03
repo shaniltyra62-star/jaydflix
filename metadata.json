@@ -1,0 +1,8 @@
+{
+  "name": "Jaydflix",
+  "description": "A movie streaming app with both translated and non-translated movies",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

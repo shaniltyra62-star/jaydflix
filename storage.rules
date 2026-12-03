@@ -1,0 +1,58 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isVerifiedAdmin() {
+      return request.auth != null &&
+        request.auth.token.email_verified == true &&
+        request.auth.token.email is string &&
+        (
+          request.auth.token.email.lower() in [
+            'shaniltyra62@gmail.com',
+            'jaydenfilms@movies.com',
+            'ashibufilms@movies.com'
+          ] ||
+          firestore.exists(/databases/(default)/documents/adminEmails/$(request.auth.token.email.lower()))
+        );
+    }
+
+    match /movies/videos/{fileName} {
+      allow read: if true;
+      allow write: if isVerifiedAdmin() &&
+        request.resource != null &&
+        request.resource.size <= 5 * 1024 * 1024 * 1024 &&
+        request.resource.contentType.matches('video/.*');
+      allow delete: if isVerifiedAdmin();
+    }
+
+    match /movies/trailers/{fileName} {
+      allow read: if true;
+      allow write: if isVerifiedAdmin() &&
+        request.resource != null &&
+        request.resource.size <= 5 * 1024 * 1024 * 1024 &&
+        request.resource.contentType.matches('video/.*');
+      allow delete: if isVerifiedAdmin();
+    }
+
+    match /movies/posters/{fileName} {
+      allow read: if true;
+      allow write: if isVerifiedAdmin() &&
+        request.resource != null &&
+        request.resource.size <= 15 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/.*');
+      allow delete: if isVerifiedAdmin();
+    }
+
+    match /movies/subtitles/{fileName} {
+      allow read: if true;
+      allow write: if isVerifiedAdmin() &&
+        request.resource != null &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        (request.resource.contentType.matches('text/vtt.*') || request.resource.contentType == 'application/octet-stream');
+      allow delete: if isVerifiedAdmin();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
