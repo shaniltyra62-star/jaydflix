@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { getAnalytics, isSupported, type Analytics } from 'firebase/analytics';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
   doc,
@@ -32,12 +33,28 @@ const resolvedFirebaseConfig = {
     import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() ||
     firebaseConfig.messagingSenderId,
   appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || firebaseConfig.appId,
+  measurementId:
+    import.meta.env.VITE_FIREBASE_MEASUREMENT_ID?.trim() ||
+    firebaseConfig.measurementId ||
+    '',
   firestoreDatabaseId:
     import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() ||
     (isCustomProjectOverride ? '(default)' : firebaseConfig.firestoreDatabaseId),
 };
 
 const app = initializeApp(resolvedFirebaseConfig);
+
+export let analytics: Analytics | null = null;
+export const analyticsPromise: Promise<Analytics | null> =
+  typeof window !== 'undefined' && resolvedFirebaseConfig.measurementId
+    ? isSupported()
+        .then((supported) => {
+          if (!supported) return null;
+          analytics = getAnalytics(app);
+          return analytics;
+        })
+        .catch(() => null)
+    : Promise.resolve(null);
 
 export const FIREBASE_PROJECT_ID = resolvedFirebaseConfig.projectId;
 export const FIREBASE_DATABASE_ID = resolvedFirebaseConfig.firestoreDatabaseId || '(default)';
