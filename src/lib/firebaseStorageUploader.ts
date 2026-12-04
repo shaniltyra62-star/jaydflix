@@ -147,10 +147,10 @@ function formatStorageUploadError(err: any): string {
     code.includes('storage/project-not-found') ||
     msg.includes('404')
   ) {
-    return 'Firebase Storage bucket is not initialized yet. Open Firebase Console → Storage → Get Started to activate uploads, or publish using an external https:// link.';
+    return 'Firebase Storage bucket is not active yet. Open Firebase Console → Storage → Get Started (Blaze billing plan may be required for Storage buckets on newer Firebase projects), or publish using an external https:// link.';
   }
   if (code.includes('storage/quota-exceeded')) {
-    return 'Firebase Storage quota reached. Upgrade your Firebase Storage plan or publish using an external https:// video link.';
+    return 'Firebase Storage quota reached for the current billing plan. Upgrade the Firebase Storage quota or publish using an external https:// video link.';
   }
   if (code.includes('storage/retry-limit-exceeded') || msg.includes('network')) {
     return 'Network interrupted during upload. Check your connection and click Retry, or link an external https:// URL.';
@@ -189,7 +189,7 @@ export async function checkFirebaseStorageStatus(): Promise<StorageDiagnosticSta
         code: 'unauthorized',
         bucket,
         message:
-          'Firebase Storage bucket exists, but Storage Rules denied read/write access. Update Firebase Storage Rules to allow verified admins, or link external https:// URLs.',
+          'Firebase Storage bucket exists, but Storage Rules denied read/write access. Deploy storage.rules to allow verified admins, or link external https:// URLs.',
       };
     }
     if (
@@ -202,7 +202,7 @@ export async function checkFirebaseStorageStatus(): Promise<StorageDiagnosticSta
         code: 'not-initialized',
         bucket,
         message:
-          'Firebase Storage is not initialized yet in Firebase Console. Click Storage → Get Started in Firebase Console to enable file uploads, or publish using external https:// URLs.',
+          'Firebase Storage is not initialized yet in Firebase Console. Note: enabling a Firebase Storage bucket may require the Blaze pay-as-you-go plan. You can still publish movies immediately using external https:// URLs.',
       };
     }
     return {
@@ -210,7 +210,7 @@ export async function checkFirebaseStorageStatus(): Promise<StorageDiagnosticSta
       code: 'cors-or-network',
       bucket,
       message:
-        'Unable to verify Firebase Storage from this browser origin (CORS or bucket setup pending). You can configure Storage CORS in Firebase or publish anytime via external https:// URLs.',
+        'Unable to verify Firebase Storage from this browser origin (CORS, Blaze bucket activation, or network setup pending). Configure Storage CORS or publish anytime via external https:// URLs.',
     };
   }
 }
@@ -230,7 +230,7 @@ export async function deleteStorageObjectSafe(
 export class ResumableFirebaseUploader {
   private readonly file: File;
   private readonly kind: MediaAssetKind;
-  private readonly storagePath: string;
+  private storagePath: string;
   private readonly onProgress: (progress: MediaUploadProgress) => void;
   private task: UploadTask | null = null;
   private cancelled = false;
@@ -283,14 +283,50 @@ export class ResumableFirebaseUploader {
 
     if (auth.currentUser) {
       await auth.currentUser.reload().catch(() => {});
-      await auth.currentUser.getIdToken(true).catch(() => {});
     }
 
-    if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    const idToken = auth.currentUser
+      ? await auth.currentUser.getIdToken(true).catch(() => '')
+      : '';
+
+    if (!auth.currentUser || !auth.currentUser.emailVerified || !idToken) {
       const msg =
         'Sign in with a verified administrator account before uploading media files.';
       this.emit('error', this.latestUploaded, msg);
       throw new Error(msg);
+    }
+
+    // Request server-verified upload authorization & scoped Storage destination path
+    const contentType = resolveMimeType(this.file, this.kind);
+    try {
+      const authRes = await fetch('/api/upload-auth', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          kind: this.kind,
+          fileName: this.file.name,
+          contentType,
+          fileSizeBytes: this.file.size,
+        }),
+      });
+      if (authRes.ok) {
+        const authData = await authRes.json();
+        if (typeof authData?.storagePath === 'string' && authData.storagePath.startsWith('movies/')) {
+          this.storagePath = authData.storagePath;
+        }
+      } else if (authRes.status === 401 || authRes.status === 403 || authRes.status === 400) {
+        const errBody = await authRes.json().catch(() => null);
+        const msg = errBody?.error || 'Server denied upload authorization.';
+        this.emit('error', this.latestUploaded, msg);
+        throw new Error(msg);
+      }
+    } catch (authErr: any) {
+      if (authErr?.message && !authErr.message.includes('fetch')) {
+        throw authErr;
+      }
     }
 
     this.cancelled = false;
@@ -311,7 +347,6 @@ export class ResumableFirebaseUploader {
       }
 
       const storageRef = ref(storage, this.storagePath);
-      const contentType = resolveMimeType(this.file, this.kind);
 
       this.task = uploadBytesResumable(storageRef, this.file, {
         contentType,
@@ -341,7 +376,6 @@ export class ResumableFirebaseUploader {
           this.emit('uploading', bytesUploaded);
         },
         (err) => {
-          // Clear dead/errored task so Retry creates a fresh upload task cleanly
           this.task = null;
           if (this.cancelled) {
             reject(new Error('UPLOAD_CANCELLED_BY_USER'));

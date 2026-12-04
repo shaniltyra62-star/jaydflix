@@ -30,6 +30,7 @@ import {
 } from '../lib/cinevaFirebase';
 import {
   auth,
+  firebaseConfigStatus,
   formatReadableFirebaseError,
   googleAuthProvider,
 } from '../lib/firebase';
@@ -117,7 +118,39 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return null;
       }
       activeUidRef.current = fbUser.uid;
-      const profile = await syncUserProfileToFirestore(fbUser);
+
+      // Sync trusted server admin claim when verified user signs in
+      let serverVerifiedAdmin = false;
+      if (fbUser.emailVerified) {
+        try {
+          const token = await fbUser.getIdToken();
+          const claimRes = await fetch('/api/admin/bootstrap-claim', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+          });
+          if (claimRes.ok) {
+            const claimData = await claimRes.json();
+            if (claimData?.isAdmin) {
+              serverVerifiedAdmin = true;
+            }
+            if (claimData?.customClaimsSynced) {
+              await fbUser.getIdToken(true).catch(() => {});
+            }
+          }
+        } catch {
+          // Non-admin or preview offline fallback
+        }
+      }
+
+      const tokenResult = await fbUser.getIdTokenResult().catch(() => null);
+      const hasAdminClaim =
+        tokenResult?.claims?.admin === true ||
+        tokenResult?.claims?.role === 'admin' ||
+        serverVerifiedAdmin;
+
+      const profile = await syncUserProfileToFirestore(fbUser, hasAdminClaim);
       setUser(profile);
       await refreshLibrary(catalogMoviesRef.current);
       return profile;
@@ -141,6 +174,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [hydrateFromFirebaseUser]);
 
   useEffect(() => {
+    if (!firebaseConfigStatus.valid) {
+      setLoading(false);
+      return;
+    }
+
     let active = true;
 
     getRedirectResult(auth)

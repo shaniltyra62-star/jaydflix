@@ -15,7 +15,7 @@ import {
   getDefaultCategories,
   subscribePublishedMovies,
 } from './lib/cinevaFirebase';
-import { auth } from './lib/firebase';
+import { auth, firebaseConfigStatus } from './lib/firebase';
 import type { AppView, CategoryItem, Movie } from './types';
 
 function JaydFlixAppShell() {
@@ -143,6 +143,25 @@ function JaydFlixAppShell() {
       setVerifyBannerBusy(false);
     }
   };
+
+  if (!firebaseConfigStatus.valid) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#08090D] p-6 text-[#F8FAFC]">
+        <div className="w-full max-w-lg rounded-2xl border border-amber-500/30 bg-[#11131A] p-7 shadow-2xl">
+          <p className="text-xs font-semibold text-[#38BDF8]">JaydFlix Configuration</p>
+          <h1 className="mt-2 font-display text-2xl font-bold text-white">
+            Firebase Environment Setup Required
+          </h1>
+          <p className="mt-2 text-sm leading-relaxed text-slate-300">
+            {firebaseConfigStatus.message}
+          </p>
+          <p className="mt-3 text-xs leading-relaxed text-slate-400">
+            Add your Firebase Web App credentials in Vercel Project Settings → Environment Variables and redeploy.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (view === 'admin') {
     return (

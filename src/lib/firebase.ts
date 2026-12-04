@@ -1,6 +1,12 @@
-import { initializeApp } from 'firebase/app';
+import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAnalytics, isSupported, type Analytics } from 'firebase/analytics';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+  type Auth,
+} from 'firebase/auth';
 import {
   doc,
   getDocFromServer,
@@ -8,7 +14,7 @@ import {
   initializeFirestore,
   type Firestore,
 } from 'firebase/firestore';
-import { getStorage } from 'firebase/storage';
+import { getStorage, type FirebaseStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const AUTHORIZED_ADMIN_EMAILS = [
@@ -23,30 +29,80 @@ const isCustomProjectOverride = Boolean(
 );
 
 const resolvedFirebaseConfig = {
-  ...firebaseConfig,
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() || firebaseConfig.apiKey,
-  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || firebaseConfig.authDomain,
-  projectId: overrideProjectId || firebaseConfig.projectId,
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY?.trim() || firebaseConfig.apiKey || '',
+  authDomain:
+    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN?.trim() || firebaseConfig.authDomain || '',
+  projectId: overrideProjectId || firebaseConfig.projectId || '',
   storageBucket:
-    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() || firebaseConfig.storageBucket,
+    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET?.trim() ||
+    firebaseConfig.storageBucket ||
+    '',
   messagingSenderId:
     import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID?.trim() ||
-    firebaseConfig.messagingSenderId,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || firebaseConfig.appId,
+    firebaseConfig.messagingSenderId ||
+    '',
+  appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || firebaseConfig.appId || '',
   measurementId:
     import.meta.env.VITE_FIREBASE_MEASUREMENT_ID?.trim() ||
     firebaseConfig.measurementId ||
     '',
+  databaseURL: import.meta.env.VITE_FIREBASE_DATABASE_URL?.trim() || undefined,
   firestoreDatabaseId:
     import.meta.env.VITE_FIREBASE_DATABASE_ID?.trim() ||
-    (isCustomProjectOverride ? '(default)' : firebaseConfig.firestoreDatabaseId),
+    (isCustomProjectOverride ? '(default)' : firebaseConfig.firestoreDatabaseId) ||
+    '(default)',
 };
 
-const app = initializeApp(resolvedFirebaseConfig);
+const REQUIRED_ENV_MAP: Array<[keyof typeof resolvedFirebaseConfig, string]> = [
+  ['apiKey', 'VITE_FIREBASE_API_KEY'],
+  ['authDomain', 'VITE_FIREBASE_AUTH_DOMAIN'],
+  ['projectId', 'VITE_FIREBASE_PROJECT_ID'],
+  ['storageBucket', 'VITE_FIREBASE_STORAGE_BUCKET'],
+  ['appId', 'VITE_FIREBASE_APP_ID'],
+];
+
+const missingConfigVars = REQUIRED_ENV_MAP.filter(([field]) => {
+  const val = String(resolvedFirebaseConfig[field] || '').trim();
+  return (
+    !val ||
+    val.includes('remixed-') ||
+    val.includes('YOUR_') ||
+    val.includes('MY_')
+  );
+}).map(([, envName]) => envName);
+
+export const firebaseConfigStatus = {
+  valid: missingConfigVars.length === 0,
+  missingVars: missingConfigVars,
+  message:
+    missingConfigVars.length > 0
+      ? `Firebase configuration is incomplete. Missing or placeholder environment variables: ${missingConfigVars.join(', ')}.`
+      : null,
+};
+
+if (!firebaseConfigStatus.valid) {
+  console.error(firebaseConfigStatus.message);
+}
+
+// Prevent duplicate Firebase app initialization across hot reloads or bundled chunks
+const app: FirebaseApp = getApps().length
+  ? getApp()
+  : initializeApp({
+      apiKey: resolvedFirebaseConfig.apiKey || 'missing-api-key',
+      authDomain: resolvedFirebaseConfig.authDomain || 'missing-auth-domain',
+      projectId: resolvedFirebaseConfig.projectId || 'missing-project-id',
+      storageBucket: resolvedFirebaseConfig.storageBucket || undefined,
+      messagingSenderId: resolvedFirebaseConfig.messagingSenderId || undefined,
+      appId: resolvedFirebaseConfig.appId || 'missing-app-id',
+      measurementId: resolvedFirebaseConfig.measurementId || undefined,
+      databaseURL: resolvedFirebaseConfig.databaseURL,
+    });
 
 export let analytics: Analytics | null = null;
 export const analyticsPromise: Promise<Analytics | null> =
-  typeof window !== 'undefined' && resolvedFirebaseConfig.measurementId
+  firebaseConfigStatus.valid &&
+  typeof window !== 'undefined' &&
+  Boolean(resolvedFirebaseConfig.measurementId)
     ? isSupported()
         .then((supported) => {
           if (!supported) return null;
@@ -73,13 +129,19 @@ function createResilientFirestore(): Firestore {
   }
 }
 
-export const db = createResilientFirestore();
-export const auth = getAuth(app);
-export const storage = getStorage(app);
+export const db: Firestore = createResilientFirestore();
+export const auth: Auth = getAuth(app);
+export const storage: FirebaseStorage = getStorage(app);
+
+if (typeof window !== 'undefined' && firebaseConfigStatus.valid) {
+  void setPersistence(auth, browserLocalPersistence).catch(() => {});
+}
+
 export const googleAuthProvider = new GoogleAuthProvider();
 googleAuthProvider.setCustomParameters({ prompt: 'select_account' });
 
 export async function testConnection(): Promise<void> {
+  if (!firebaseConfigStatus.valid) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
@@ -239,7 +301,7 @@ export function formatReadableFirebaseError(error: unknown): string {
     return 'Firebase Storage denied this upload. Verify Storage Rules allow verified admin writes or publish using an authorized https:// link.';
   }
   if (lower.includes('storage/bucket-not-found') || lower.includes('storage/project-not-found')) {
-    return 'Firebase Storage is not initialized in Firebase Console yet. Enable Storage in Firebase Console or publish using an https:// URL.';
+    return 'Firebase Storage is not initialized in Firebase Console yet (note: Firebase Storage buckets may require upgrading the project to the Blaze pay-as-you-go plan). You can also publish anytime using an external https:// URL.';
   }
   return raw;
 }

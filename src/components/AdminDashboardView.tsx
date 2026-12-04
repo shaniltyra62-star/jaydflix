@@ -97,6 +97,7 @@ export function AdminDashboardView({
     region: string;
     maxVideoUploadBytes: number;
     configured: boolean;
+    adminSdkReady: boolean;
   } | null>(null);
 
   // Auth form state
@@ -225,7 +226,7 @@ export function AdminDashboardView({
       setStats(data.stats);
       setAdminMovies(data.movies);
       setCategories(data.categories);
-      setAdminEmails(allowList);
+      setAdminEmails(data.adminEmails ?? allowList);
       setStorageStatus(bucketStatus);
       setDeploymentInfo({
         projectId: configRes?.projectId || healthRes?.projectId || FIREBASE_PROJECT_ID,
@@ -234,6 +235,7 @@ export function AdminDashboardView({
         maxVideoUploadBytes:
           Number(configRes?.maxVideoUploadBytes) || getMaxVideoUploadBytes(),
         configured: Boolean(configRes?.configured ?? healthRes?.configured ?? true),
+        adminSdkReady: Boolean(configRes?.adminSdkReady ?? healthRes?.adminSdkReady),
       });
     } catch (err: any) {
       setError(formatReadableFirebaseError(err));
@@ -986,15 +988,15 @@ export function AdminDashboardView({
               {showStorageGuide && storageStatus.state !== 'ready' && (
                 <div className="mt-3 space-y-2 border-t border-amber-400/20 pt-3 text-[11px] leading-relaxed text-amber-50/90">
                   <p>
-                    1. In Firebase Console → <strong>Storage</strong>, click <strong>Get Started</strong> to activate the bucket.
+                    1. In Firebase Console → <strong>Storage</strong>, click <strong>Get Started</strong> to activate the bucket. Note: newer Firebase projects may require upgrading to the <strong>Blaze</strong> pay-as-you-go billing plan before Cloud Storage buckets can be provisioned.
                   </p>
                   <p>
-                    2. Set Storage Rules to allow verified admin writes under{' '}
+                    2. Deploy <code className="rounded bg-black/35 px-1 py-0.5 font-mono">storage.rules</code> so verified admins can write under{' '}
                     <code className="rounded bg-black/35 px-1 py-0.5 font-mono">/movies/&#123;allPaths=**&#125;</code>{' '}
                     when <code className="rounded bg-black/35 px-1 py-0.5 font-mono">request.auth.token.email_verified == true</code>.
                   </p>
                   <p>
-                    3. External links (YouTube, Google Drive, Vimeo, HLS <code className="rounded bg-black/35 px-1 py-0.5 font-mono">.m3u8</code>, or direct MP4 URLs) work immediately even without Firebase Storage.
+                    3. External links (YouTube, Google Drive, Vimeo, HLS <code className="rounded bg-black/35 px-1 py-0.5 font-mono">.m3u8</code>, or direct MP4 URLs) work immediately at zero storage cost.
                   </p>
                 </div>
               )}
@@ -1012,7 +1014,10 @@ export function AdminDashboardView({
                   </span>
                 </div>
                 <p className="leading-relaxed text-slate-400">
-                  Cloud Firestore &amp; Firebase Auth active. Max upload threshold:{' '}
+                  {deploymentInfo.adminSdkReady
+                    ? 'Firebase Admin SDK active for server-side verification, signed Storage URLs, and catalog mutations.'
+                    : 'Token verification active. Set FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, and FIREBASE_PRIVATE_KEY in Vercel to enable full Admin SDK mutations.'}{' '}
+                  Max upload:{' '}
                   <span className="font-mono text-slate-200 tabular-nums">
                     {formatBytes(deploymentInfo.maxVideoUploadBytes)}
                   </span>

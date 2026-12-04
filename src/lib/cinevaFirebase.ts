@@ -30,6 +30,7 @@ import {
   AUTHORIZED_ADMIN_EMAILS,
   auth,
   db,
+  firebaseConfigStatus,
   handleFirestoreError,
   isAuthorizedAdminEmail,
   OperationType,
@@ -61,6 +62,46 @@ function toIsoString(val: unknown): string {
     return val;
   }
   return new Date().toISOString();
+}
+
+async function callAuthenticatedApi<T = any>(
+  url: string,
+  init: RequestInit = {}
+): Promise<{ ok: true; data: T } | { ok: false; fallbackToClient: boolean }> {
+  const current = auth.currentUser;
+  if (!current) {
+    return { ok: false, fallbackToClient: true };
+  }
+
+  const token = await current.getIdToken().catch(() => '');
+  if (!token) {
+    return { ok: false, fallbackToClient: true };
+  }
+
+  const headers = new Headers(init.headers || {});
+  headers.set('Authorization', `Bearer ${token}`);
+  if (init.body && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  let res: Response;
+  try {
+    res = await fetch(url, { ...init, headers });
+  } catch {
+    return { ok: false, fallbackToClient: true };
+  }
+
+  const payload = await res.json().catch(() => null);
+
+  if (res.ok) {
+    return { ok: true, data: payload as T };
+  }
+
+  if (res.status === 503 && payload?.code === 'ADMIN_SDK_UNCONFIGURED') {
+    return { ok: false, fallbackToClient: true };
+  }
+
+  throw new Error(payload?.error || `Server request failed (${res.status}).`);
 }
 
 function mapDocToMovie(id: string, data: Record<string, any>): Movie {
@@ -111,7 +152,8 @@ function mapDocToMovie(id: string, data: Record<string, any>): Movie {
 // ============================================================================
 
 export async function syncUserProfileToFirestore(
-  fbUser: User
+  fbUser: User,
+  hasServerAdminClaim = false
 ): Promise<UserProfile> {
   const email = (fbUser.email || '').trim();
   const emailVerified = Boolean(fbUser.emailVerified);
@@ -133,7 +175,6 @@ export async function syncUserProfileToFirestore(
       : null;
 
   const userDocPath = `users/${fbUser.uid}`;
-  const privateDocPath = `users/${fbUser.uid}/private/info`;
   const adminDocPath = `admins/${fbUser.uid}`;
   const normalizedEmail = email.toLowerCase();
 
@@ -165,7 +206,6 @@ export async function syncUserProfileToFirestore(
       profileData = {
         displayName: safeDisplayName,
         avatarUrl: safeAvatar,
-        role: 'user',
       };
     } else {
       profileData = userSnap.data();
@@ -202,7 +242,10 @@ export async function syncUserProfileToFirestore(
     handleFirestoreError(error, OperationType.WRITE, userDocPath);
   }
 
-  let isAdmin = isAuthorizedAdminEmail(email, emailVerified);
+  let isAdmin =
+    Boolean(hasServerAdminClaim && emailVerified) ||
+    isAuthorizedAdminEmail(email, emailVerified);
+
   if (!isAdmin && emailVerified) {
     try {
       const adminSnap = await getDoc(doc(db, 'admins', fbUser.uid));
@@ -228,11 +271,9 @@ export async function syncUserProfileToFirestore(
         });
       }
     } catch {
-      // Token-based admin access remains active even if admin doc bootstrap is skipped
+      // Server claim / token admin access remains active
     }
   }
-
-  void privateDocPath;
 
   return {
     id: fbUser.uid,
@@ -283,6 +324,9 @@ export function getDefaultCategories(): CategoryItem[] {
 }
 
 export async function fetchCategories(): Promise<CategoryItem[]> {
+  if (!firebaseConfigStatus.valid) {
+    return getDefaultCategories();
+  }
   const path = 'categories';
   try {
     const q = query(collection(db, path), where('sortOrder', '>=', 0));
@@ -318,6 +362,18 @@ export async function upsertCategoryInFirestore(
   if (cleanName.length < 2) {
     throw new Error('Category name must be at least 2 characters.');
   }
+
+  const apiRes = await callAuthenticatedApi('/api/admin/manage', {
+    method: 'POST',
+    body: JSON.stringify({
+      resource: 'category',
+      name: cleanName,
+      sortOrder,
+      existingId,
+    }),
+  });
+  if (apiRes.ok) return;
+
   const slug = slugifyText(cleanName, 40);
   const clampedSort = Math.max(0, Math.min(1000, Math.floor(sortOrder || 0)));
   const docId = existingId || slug;
@@ -348,6 +404,15 @@ export async function upsertCategoryInFirestore(
 }
 
 export async function deleteCategoryInFirestore(categoryId: string): Promise<void> {
+  const apiRes = await callAuthenticatedApi('/api/admin/manage', {
+    method: 'DELETE',
+    body: JSON.stringify({
+      resource: 'category',
+      categoryId,
+    }),
+  });
+  if (apiRes.ok) return;
+
   const path = `categories/${categoryId}`;
   try {
     await deleteDoc(doc(db, 'categories', categoryId));
@@ -364,6 +429,11 @@ export function subscribePublishedMovies(
   onData: (movies: Movie[]) => void,
   onError?: (err: unknown) => void
 ): () => void {
+  if (!firebaseConfigStatus.valid) {
+    onData([]);
+    return () => {};
+  }
+
   const path = 'movies';
   const q = query(collection(db, path), where('isPublished', '==', true));
 
@@ -449,6 +519,17 @@ export async function incrementMovieViewInFirestore(movieId: string): Promise<vo
   if (!auth.currentUser || auth.currentUser.isAnonymous) {
     return;
   }
+
+  try {
+    const apiRes = await callAuthenticatedApi('/api/stats', {
+      method: 'POST',
+      body: JSON.stringify({ type: 'view', movieId }),
+    });
+    if (apiRes.ok) return;
+  } catch {
+    return;
+  }
+
   const path = `movies/${movieId}`;
   try {
     await updateDoc(doc(db, 'movies', movieId), {
@@ -601,6 +682,22 @@ export async function upsertWatchHistoryInFirestore(
 
   const clampedDuration = Math.max(0, Math.min(86400, Math.floor(durationSeconds)));
   const clampedProgress = Math.max(0, Math.min(86400, Math.floor(progressSeconds)));
+
+  try {
+    const apiRes = await callAuthenticatedApi('/api/stats', {
+      method: 'POST',
+      body: JSON.stringify({
+        type: 'progress',
+        movieId,
+        progressSeconds: clampedProgress,
+        durationSeconds: clampedDuration,
+      }),
+    });
+    if (apiRes.ok) return;
+  } catch {
+    return;
+  }
+
   const completed =
     clampedDuration > 0 && clampedProgress / clampedDuration >= 0.92;
 
@@ -635,6 +732,15 @@ export async function recordAuthorizedDownloadInFirestore(
   uid: string,
   movie: Movie
 ): Promise<void> {
+  const apiRes = await callAuthenticatedApi('/api/stats', {
+    method: 'POST',
+    body: JSON.stringify({
+      type: 'download',
+      movieId: movie.id,
+    }),
+  });
+  if (apiRes.ok) return;
+
   const quality: '720p' | '1080p' | '4K' = ['720p', '1080p', '4K'].includes(
     movie.quality
   )
@@ -667,7 +773,7 @@ export async function recordAuthorizedDownloadInFirestore(
 }
 
 // ============================================================================
-// ADMIN CRUD & ANALYTICS
+// ADMIN CRUD & ANALYTICS (SERVER-FIRST VIA VERCEL ADMIN SDK API)
 // ============================================================================
 
 export interface MovieMutationPayload {
@@ -734,7 +840,9 @@ function validateMoviePayload(payload: MovieMutationPayload) {
     throw new Error('Poster URL must be a valid https:// URL.');
   }
 
-  const rawTrailer = payload.trailerUrl?.trim() ? extractMediaUrlInput(payload.trailerUrl) : null;
+  const rawTrailer = payload.trailerUrl?.trim()
+    ? extractMediaUrlInput(payload.trailerUrl)
+    : null;
   const trailerUrl = rawTrailer || null;
   if (trailerUrl && (!isValidHttpsUrl(trailerUrl) || trailerUrl.length > 2000)) {
     throw new Error('Trailer URL must be a valid https:// URL.');
@@ -781,7 +889,26 @@ export async function fetchAdminMoviesAndStats(): Promise<{
   stats: AdminStats;
   movies: Movie[];
   categories: CategoryItem[];
+  adminEmails?: AdminEmailEntry[];
 }> {
+  const apiRes = await callAuthenticatedApi<{
+    stats: AdminStats;
+    movies: Movie[];
+    categories: CategoryItem[];
+    adminEmails: AdminEmailEntry[];
+  }>('/api/movies', { method: 'GET' });
+
+  if (apiRes.ok) {
+    return {
+      stats: apiRes.data.stats,
+      movies: apiRes.data.movies,
+      categories: apiRes.data.categories?.length
+        ? apiRes.data.categories
+        : getDefaultCategories(),
+      adminEmails: apiRes.data.adminEmails,
+    };
+  }
+
   const current = auth.currentUser;
   const isBootstrap = isAuthorizedAdminEmail(current?.email, current?.emailVerified);
 
@@ -915,8 +1042,22 @@ export async function addAdminEmailToFirestore(
   }
 
   const cleanNote = note?.trim().slice(0, 120) || null;
-  const path = `adminEmails/${normalizedEmail}`;
+  const apiRes = await callAuthenticatedApi<{ entry: AdminEmailEntry }>(
+    '/api/admin/manage',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        resource: 'adminEmail',
+        email: normalizedEmail,
+        note: cleanNote,
+      }),
+    }
+  );
+  if (apiRes.ok && apiRes.data?.entry) {
+    return apiRes.data.entry;
+  }
 
+  const path = `adminEmails/${normalizedEmail}`;
   try {
     const ref = doc(db, 'adminEmails', normalizedEmail);
     const existingSnap = await getDoc(ref);
@@ -955,6 +1096,16 @@ export async function removeAdminEmailFromFirestore(email: string): Promise<void
   if ((AUTHORIZED_ADMIN_EMAILS as readonly string[]).includes(normalizedEmail)) {
     throw new Error('Primary bootstrap administrators cannot be removed.');
   }
+
+  const apiRes = await callAuthenticatedApi('/api/admin/manage', {
+    method: 'DELETE',
+    body: JSON.stringify({
+      resource: 'adminEmail',
+      email: normalizedEmail,
+    }),
+  });
+  if (apiRes.ok) return;
+
   const path = `adminEmails/${normalizedEmail}`;
   try {
     await deleteDoc(doc(db, 'adminEmails', normalizedEmail));
@@ -967,6 +1118,15 @@ export async function createMovieInFirestore(
   payload: MovieMutationPayload
 ): Promise<Movie> {
   const clean = validateMoviePayload(payload);
+
+  const apiRes = await callAuthenticatedApi<{ movie: Movie }>('/api/movies', {
+    method: 'POST',
+    body: JSON.stringify(clean),
+  });
+  if (apiRes.ok && apiRes.data?.movie) {
+    return apiRes.data.movie;
+  }
+
   const uniqueSuffix = `${Date.now().toString(36).slice(-4)}${Math.random()
     .toString(36)
     .slice(2, 5)}`;
@@ -997,6 +1157,18 @@ export async function updateMovieInFirestore(
   payload: MovieMutationPayload
 ): Promise<Movie> {
   const clean = validateMoviePayload(payload);
+
+  const apiRes = await callAuthenticatedApi<{ movie: Movie }>('/api/movies', {
+    method: 'PATCH',
+    body: JSON.stringify({
+      movieId: existingMovie.id,
+      ...clean,
+    }),
+  });
+  if (apiRes.ok && apiRes.data?.movie) {
+    return apiRes.data.movie;
+  }
+
   const path = `movies/${existingMovie.id}`;
 
   try {
@@ -1044,6 +1216,16 @@ export async function quickToggleMovieFieldInFirestore(
   field: 'isPublished' | 'isFeatured' | 'isDownloadable',
   nextValue: boolean
 ): Promise<void> {
+  const apiRes = await callAuthenticatedApi('/api/movies', {
+    method: 'PATCH',
+    body: JSON.stringify({
+      movieId,
+      toggleField: field,
+      nextValue,
+    }),
+  });
+  if (apiRes.ok) return;
+
   const path = `movies/${movieId}`;
   try {
     await updateDoc(doc(db, 'movies', movieId), {
@@ -1056,6 +1238,12 @@ export async function quickToggleMovieFieldInFirestore(
 }
 
 export async function deleteMovieInFirestore(movie: Movie): Promise<void> {
+  const apiRes = await callAuthenticatedApi('/api/movies', {
+    method: 'DELETE',
+    body: JSON.stringify({ movieId: movie.id }),
+  });
+  if (apiRes.ok) return;
+
   const path = `movies/${movie.id}`;
   try {
     await deleteDoc(doc(db, 'movies', movie.id));

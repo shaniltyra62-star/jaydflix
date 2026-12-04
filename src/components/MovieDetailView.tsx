@@ -185,15 +185,27 @@ export function MovieDetailView({
             if (verified?.streamUrl) {
               targetDownloadUrl = verified.streamUrl;
             }
-          } else if (verifyRes.status === 403 || verifyRes.status === 400) {
+          } else if (
+            verifyRes.status === 400 ||
+            verifyRes.status === 401 ||
+            verifyRes.status === 403 ||
+            verifyRes.status === 404
+          ) {
             const errBody = await verifyRes.json().catch(() => null);
             throw new Error(errBody?.error || 'Download not permitted for this title.');
           }
         } catch (verifyErr: any) {
-          if (verifyErr?.message && verifyErr.message.includes('Download not permitted')) {
+          if (
+            verifyErr?.message &&
+            (verifyErr.message.includes('Download') ||
+              verifyErr.message.includes('Authentication') ||
+              verifyErr.message.includes('published') ||
+              verifyErr.message.includes('Movie') ||
+              verifyErr.message.includes('permitted'))
+          ) {
             throw verifyErr;
           }
-          // Fall back to direct verified streamUrl if /api/stream is unavailable
+          // Fall back to direct verified streamUrl only if /api/stream endpoint is unreachable
         }
       }
 

@@ -3,11 +3,15 @@ import dotenv from 'dotenv';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import {
+  handleAdminManageRequest,
   handleAuthCallbackRequest,
   handleBootstrapAdminClaimRequest,
   handleConfigRequest,
   handleHealthRequest,
+  handleMoviesApiRequest,
+  handleStatsRequest,
   handleStreamRequest,
+  handleUploadAuthRequest,
 } from './api/_lib/cinevaApi.ts';
 
 dotenv.config();
@@ -32,8 +36,24 @@ async function startServer() {
     void handleStreamRequest(req, res);
   });
 
+  app.post('/api/upload-auth', (req, res) => {
+    void handleUploadAuthRequest(req, res);
+  });
+
+  app.all('/api/movies', (req, res) => {
+    void handleMoviesApiRequest(req, res);
+  });
+
+  app.post('/api/stats', (req, res) => {
+    void handleStatsRequest(req, res);
+  });
+
   app.post('/api/admin/bootstrap-claim', (req, res) => {
     void handleBootstrapAdminClaimRequest(req, res);
+  });
+
+  app.all('/api/admin/manage', (req, res) => {
+    void handleAdminManageRequest(req, res);
   });
 
   app.get(['/auth/callback', '/auth/callback/', '/api/auth-callback'], (req, res) => {
